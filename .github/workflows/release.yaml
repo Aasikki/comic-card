@@ -1,0 +1,45 @@
+name: Release
+
+on:
+  release:
+    types: [published]
+
+permissions: {}
+
+env:
+  # Set the path to your card's .js file here (e.g., "my-card.js")
+  JS_FILE: "comic_card.js"
+
+jobs:
+  zip-release:
+    runs-on: "ubuntu-latest"
+    permissions:
+      contents: write
+    steps:
+      - uses: "actions/checkout@v7"
+
+      - name: Build zip
+        id: zip
+        run: |
+          if [ ! -f "$JS_FILE" ]; then
+            echo "Error: Configured JS_FILE '$JS_FILE' not found."
+            exit 1
+          fi
+
+          # Extract the base filename without path or .js extension (e.g., "my-custom-card")
+          BASENAME=$(basename "$JS_FILE" .js)
+          ZIP_NAME="${BASENAME}.zip"
+          JS_DIR=$(dirname "$JS_FILE")
+          JS_FILENAME=$(basename "$JS_FILE")
+
+          # cd into the JS file's directory so the zip root contains only the .js file (no folder paths)
+          (cd "$JS_DIR" && zip -j "$GITHUB_WORKSPACE/$ZIP_NAME" "$JS_FILENAME")
+          
+          echo "path=$GITHUB_WORKSPACE/$ZIP_NAME" >> "$GITHUB_OUTPUT"
+
+      - name: Upload zip to release
+        if: steps.zip.outputs.path != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: gh release upload "$TAG" "${{ steps.zip.outputs.path }}" --clobber
