@@ -15,10 +15,10 @@ Includes a gui card editor, but you can use yaml if you prefer.
 
 	Here you choose the image entity of the comic that you want to display.
 
-## Enable light-box
-Turns the light-box feature on or off. When enabled, tap or click the comic to open it in full-screen (enabled by default).
+- ### Enable light-box
+   Turns the light-box feature on or off. When enabled, tap or click the comic to open it in full-screen (enabled by default).
 
-Light-box also features a button to download the comic in the top right corner, next to the close button.
+   Light-box also features a button to download the comic in the top right corner, next to the close button.
 
 ## Scaling
 
