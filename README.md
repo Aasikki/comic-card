@@ -6,7 +6,7 @@
 A Home Assistant card for displaying comics from image entities.
 Includes a gui card editor, but you can use yaml if you prefer.
 
-<img width="800" alt="kuva" src="https://github.com/user-attachments/assets/f7f55aab-6c41-4386-962f-13bf8824a13e" />
+![image](https://github.com/user-attachments/assets/f7f55aab-6c41-4386-962f-13bf8824a13e)
 
 # Card  Options
 
