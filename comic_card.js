@@ -32,7 +32,8 @@ const TRANSLATIONS = {
 const LIGHTBOX_STYLE_ID = "comic-card-lightbox-style";
 const LIGHTBOX_MAX_SCALE = 6;
 const LIGHTBOX_DOUBLE_TAP_SCALE = 2.5;
-const LIGHTBOX_ANIM_MS = 250;
+const LIGHTBOX_ANIM_MS = 280;
+const LIGHTBOX_ANIM_EASING = "cubic-bezier(0.4, 0, 0.2, 1)";
 const LIGHTBOX_INERTIA_TAU_MS = 700;
 const LIGHTBOX_INERTIA_GAIN = 1.2;
 const LIGHTBOX_INERTIA_MIN_SPEED = 0.1;
@@ -67,7 +68,7 @@ const ensureLightboxStyles = () => {
       height: 100%;
       max-width: none;
       max-height: none;
-      background: rgba(0, 0, 0, 0.9);
+      background: rgba(0, 0, 0, 0.90);
       overflow: hidden;
     }
     dialog.comic-lightbox:focus,
@@ -80,16 +81,22 @@ const ensureLightboxStyles = () => {
     dialog.comic-lightbox .stage {
       position: absolute;
       inset: 0;
-      display: flex;
-      align-items: center;
-      justify-content: center;
       overflow: hidden;
       touch-action: none;
       user-select: none;
       -webkit-user-select: none;
     }
+    dialog.comic-lightbox .image-viewport {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+      will-change: clip-path;
+    }
     dialog.comic-lightbox .stage.animating img {
-      transition: transform ${LIGHTBOX_ANIM_MS}ms ease-out;
+      transition: transform ${LIGHTBOX_ANIM_MS}ms ${LIGHTBOX_ANIM_EASING};
     }
     dialog.comic-lightbox img {
       max-width: min(100%, 900px);
@@ -119,6 +126,43 @@ const ensureLightboxStyles = () => {
   document.head.appendChild(style);
 };
 
+const getVisibleImageBounds = (trigger, thumb) => {
+  const visibleThumb = { left: thumb.left, top: thumb.top, right: thumb.right, bottom: thumb.bottom };
+  for (let ancestor = trigger.parentElement; ancestor; ancestor = ancestor.parentElement) {
+    const style = getComputedStyle(ancestor);
+    const clipsX = ["hidden", "clip", "scroll", "auto"].includes(style.overflowX);
+    const clipsY = ["hidden", "clip", "scroll", "auto"].includes(style.overflowY);
+    if (!clipsX && !clipsY) continue;
+
+    const bounds = ancestor.getBoundingClientRect();
+    const left = bounds.left + ancestor.clientLeft;
+    const top = bounds.top + ancestor.clientTop;
+    const right = left + ancestor.clientWidth;
+    const bottom = top + ancestor.clientHeight;
+    if (clipsX) {
+      visibleThumb.left = Math.max(visibleThumb.left, left);
+      visibleThumb.right = Math.min(visibleThumb.right, right);
+    }
+    if (clipsY) {
+      visibleThumb.top = Math.max(visibleThumb.top, top);
+      visibleThumb.bottom = Math.min(visibleThumb.bottom, bottom);
+    }
+  }
+
+  return {
+    bounds: visibleThumb,
+    clippedX: visibleThumb.left > thumb.left || visibleThumb.right < thumb.right
+  };
+};
+
+const getViewportClipPath = (visible, viewport) => {
+  const top = Math.min(viewport.bottom, Math.max(viewport.top, visible.top));
+  const right = Math.max(viewport.left, Math.min(viewport.right, visible.right));
+  const bottom = Math.max(viewport.top, Math.min(viewport.bottom, visible.bottom));
+  const left = Math.min(viewport.right, Math.max(viewport.left, visible.left));
+  return `inset(${top - viewport.top}px ${viewport.right - right}px ${viewport.bottom - bottom}px ${left - viewport.left}px)`;
+};
+
 class ComicCard extends LitElement {
   static get properties() {
     return { hass: {}, config: {} };
@@ -127,8 +171,6 @@ class ComicCard extends LitElement {
     return css`
       /* === Card Container === */
       .container {
-        padding: 2px 4px;
-        margin-bottom: var(--row-gap);
         display: flex;
         flex-direction: row;
         justify-content: space-between;
@@ -142,7 +184,13 @@ class ComicCard extends LitElement {
       :host {
         display: block;
         position: relative;
+        width: 100%;
+        max-width: 100%;
+        box-sizing: border-box;
+        overflow: visible;
         --mdc-icon-size: 18px;
+        --bleed-left: 0px;
+        --bleed-right: 0px;
       }
       /* === Layout Containers (only those still used) === */
       .center-align {
@@ -156,12 +204,18 @@ class ComicCard extends LitElement {
       .container.noscale {
         overflow-x: auto;
         scrollbar-width: none;
-        width: 100%;
-        border-radius: 0 !important;
-        margin: 0 calc(var(--ha-view-sections-row-gap, 16px) * -1);
-        padding: 0 var(--ha-view-sections-row-gap, 16px);
+        box-sizing: border-box;
         position: relative;
         background: transparent;
+        margin-left: calc(-1 * var(--bleed-left, 0px));
+        margin-right: calc(-1 * var(--bleed-right, 0px));
+        padding-left: var(--bleed-left, 0px);
+        padding-right: var(--bleed-right, 0px);
+        width: calc(100% + var(--bleed-left, 0px) + var(--bleed-right, 0px));
+        max-width: calc(100% + var(--bleed-left, 0px) + var(--bleed-right, 0px));
+      }
+      .container.noscale::-webkit-scrollbar {
+        display: none;
       }
       .comic-block {
         /* base styles */
@@ -217,10 +271,12 @@ class ComicCard extends LitElement {
       }
       .image-wrapper {
         display: flex;
-        flex-direction: column;
+        flex-direction: row;
         align-items: flex-start;
-        width: max-content;
+        width: 100%;
         max-width: 100%;
+        box-sizing: border-box;
+        overflow: visible;
       }
       .image-wrapper.fit {
         width: 100%;
@@ -258,46 +314,6 @@ class ComicCard extends LitElement {
       /* === Utility & Effects (still used) === */
       .overflow-wrapper {
         position: static;
-      }
-      .shadow-host {
-        position: absolute;
-        top: 0;
-        left: calc(var(--ha-view-sections-row-gap, 16px) * -1);
-        right: calc(var(--ha-view-sections-row-gap, 16px) * -1);
-        height: 100%;
-        pointer-events: none;
-        z-index: 10;
-      }
-      .shadow-left, .shadow-right {
-        position: absolute;
-        top: 0;
-        width: var(--ha-view-sections-row-gap, 16px);
-        height: 100%;
-        pointer-events: none;
-        opacity: 1;
-      }
-      .shadow-left {
-        left: 0;
-        background: linear-gradient(
-          to right,
-          rgba(0,0,0,0.18) 0%,
-          rgba(0,0,0,0.12) 30%,
-          rgba(0,0,0,0.06) 60%,
-          transparent 100%
-        );
-      }
-      .shadow-right {
-        right: 0;
-        background: linear-gradient(
-          to left,
-          rgba(0,0,0,0.18) 0%,
-          rgba(0,0,0,0.12) 30%,
-          rgba(0,0,0,0.06) 60%,
-          transparent 100%
-        );
-      }
-      .hide-shadow {
-        opacity: 0 !important;
       }
       /* === Elements (still used) === */
       a {
@@ -383,26 +399,48 @@ class ComicCard extends LitElement {
     }
     return out;
   }
+  connectedCallback() {
+    super.connectedCallback();
+    clearTimeout(this._disconnectTimer);
+    window.addEventListener("resize", this._onWindowResize);
+    this._updateBleed();
+  }
+  disconnectedCallback() {
+    super.disconnectedCallback();
+    window.removeEventListener("resize", this._onWindowResize);
+    if (!this._closeLightbox) return;
+    clearTimeout(this._disconnectTimer);
+    this._disconnectTimer = setTimeout(() => {
+      if (this.isConnected) return;
+      if (performance.now() - (this._lastLightboxResizeAt || 0) < 1000) return;
+      this._closeLightbox?.();
+    }, 150);
+  }
   firstUpdated() {
-    this._updateShadows();
-    const container = this.renderRoot.querySelector('.container.noscale');
-    if (container) {
-      container.addEventListener('scroll', () => this._updateShadows());
-      window.addEventListener('resize', () => this._updateShadows());
-    }
+    this._updateBleed();
   }
   updated() {
-    this._updateShadows();
+    this._updateBleed();
   }
-  _updateShadows() {
-    const container = this.renderRoot.querySelector('.container.noscale');
-    const leftShadow = this.renderRoot.querySelector('.shadow-left');
-    const rightShadow = this.renderRoot.querySelector('.shadow-right');
-    if (!container || !leftShadow || !rightShadow) return;
-    const hasOverflow = container.scrollWidth > container.clientWidth + 1;
-    leftShadow.classList.toggle('hide-shadow', !hasOverflow || container.scrollLeft <= 2);
-    rightShadow.classList.toggle('hide-shadow', !hasOverflow || (container.scrollLeft + container.clientWidth >= container.scrollWidth - 2));
+  _updateBleed() {
+    if (!this.isConnected) return;
+    const rect = this.getBoundingClientRect();
+    const docW = document.documentElement.clientWidth || window.innerWidth;
+    // Calculate exact distance from card edge to screen viewport edge
+    const bleedL = Math.max(0, Math.floor(rect.left));
+    const bleedR = Math.max(0, Math.floor(docW - rect.right));
+    // Apply bleed on mobile viewports (< 768px), or when single-column
+    if (docW < 768 && (bleedL > 0 || bleedR > 0)) {
+      this.style.setProperty("--bleed-left", `${bleedL}px`);
+      this.style.setProperty("--bleed-right", `${bleedR}px`);
+    } else {
+      this.style.removeProperty("--bleed-left");
+      this.style.removeProperty("--bleed-right");
+    }
   }
+  _onWindowResize = () => {
+    this._updateBleed();
+  };
   render() {
     if (!this.hass || !this.config) return html``;
     const stateObj = this.hass.states[this.config.entity];
@@ -430,10 +468,6 @@ class ComicCard extends LitElement {
         return html`
           <div class="center-align">
             <div class="image-wrapper ${classMode}" style="${limitStyle}">
-              <div class="shadow-host">
-                <div class="shadow-left"></div>
-                <div class="shadow-right"></div>
-              </div>
               <div class="${containerClass}">
                 <div class="comic-block ${classMode} ${alignment}">
                   ${this._renderComic(classMode, src, alt)}
@@ -445,10 +479,6 @@ class ComicCard extends LitElement {
       } else {
         return html`
           <div class="image-wrapper ${classMode}" style="${limitStyle}">
-             <div class="shadow-host">
-               <div class="shadow-left"></div>
-               <div class="shadow-right"></div>
-             </div>
              <div class="${containerClass}">
                <div class="comic-block ${classMode} ${alignment}">
                   ${this._renderComic(classMode, src, alt)}
@@ -515,10 +545,11 @@ class ComicCard extends LitElement {
     const dialog = document.createElement("dialog");
     dialog.className = "comic-lightbox";
     dialog.innerHTML = `
-      <div class="stage"><img draggable="false" /></div>
+      <div class="stage"><div class="image-viewport"><img draggable="false" /></div></div>
     `;
 
     const stage = dialog.querySelector(".stage");
+    const imageViewport = dialog.querySelector(".image-viewport");
     const img = dialog.querySelector("img");
     const actions = document.createElement("div");
     actions.className = "actions";
@@ -567,11 +598,30 @@ class ComicCard extends LitElement {
     let animTimer = null;
     let closeTimer = null;
     let inertiaAnim = null;
+    let wheelRaf = 0;
+    let targetView = null;
+    let lastWheelTime = 0;
 
-    const panBounds = () => ({
-      maxX: Math.max(0, (img.offsetWidth * view.scale - stage.clientWidth) / 2),
-      maxY: Math.max(0, (img.offsetHeight * view.scale - stage.clientHeight) / 2)
-    });
+    const stopWheelAnim = () => {
+      if (wheelRaf) {
+        cancelAnimationFrame(wheelRaf);
+        wheelRaf = 0;
+      }
+      targetView = null;
+    };
+
+    const panBounds = (scale = view.scale) => {
+      const scaledW = img.offsetWidth * scale;
+      const scaledH = img.offsetHeight * scale;
+      // When scaled image is wider than stage, maxX clamps to keep both edges on screen.
+      // When narrower than stage, maxX is 0 so it stays centered.
+      return {
+        maxX: Math.max(0, (scaledW - stage.clientWidth) / 2),
+        maxY: Math.max(0, (scaledH - stage.clientHeight) / 2),
+        scaledW,
+        scaledH
+      };
+    };
 
     const clampPan = () => {
       if (view.scale <= 1) {
@@ -677,33 +727,73 @@ class ComicCard extends LitElement {
     const close = () => {
       clearTimeout(closeTimer);
       stopInertia();
+      stopWheelAnim();
       if (closing) return;
       closing = true;
       gesture = null;
       pointers.clear();
       const stageRect = stage.getBoundingClientRect();
       const thumb = trigger?.isConnected ? trigger.getBoundingClientRect() : null;
-      const anims = [dialog.animate([{ opacity: 1 }, { opacity: 0 }], { duration: LIGHTBOX_ANIM_MS, easing: "ease-in", fill: "forwards" })];
+      const anims = [
+        dialog.animate(
+          [
+            { background: "rgba(0, 0, 0, 0.9)" },
+            { background: "rgba(0, 0, 0, 0)" }
+          ],
+          { duration: LIGHTBOX_ANIM_MS, easing: LIGHTBOX_ANIM_EASING, fill: "forwards" }
+        ),
+        actions.animate(
+          [{ opacity: 1 }, { opacity: 0 }],
+          { duration: LIGHTBOX_ANIM_MS, easing: LIGHTBOX_ANIM_EASING, fill: "forwards" }
+        )
+      ];
       if (thumb && thumb.width > 0 && img.offsetWidth > 0) {
+        const clip = getVisibleImageBounds(trigger, thumb);
+        const clipPath = getViewportClipPath(clip.bounds, stageRect);
+        const targetWidth = img.offsetWidth;
+        const unscaledHorizontalCrop = this.config.scaling?.mode === "noscale" &&
+          clip.clippedX && thumb.width > targetWidth;
         const dx = thumb.left + thumb.width / 2 - (stageRect.left + stageRect.width / 2);
         const dy = thumb.top + thumb.height / 2 - (stageRect.top + stageRect.height / 2);
-        const sx = thumb.width / img.offsetWidth;
+        const sx = unscaledHorizontalCrop ? targetWidth / thumb.width : thumb.width / targetWidth;
+        if (unscaledHorizontalCrop) {
+          img.style.maxWidth = "none";
+          img.style.maxHeight = "none";
+          img.style.width = `${thumb.width}px`;
+          img.style.height = `${thumb.height}px`;
+        }
+        anims.push(imageViewport.animate(
+          [{ clipPath: "inset(0px)" }, { clipPath }],
+          { duration: LIGHTBOX_ANIM_MS, easing: LIGHTBOX_ANIM_EASING, fill: "forwards" }
+        ));
         anims.push(img.animate(
           [
-            { transform: getComputedStyle(img).transform, opacity: 1 },
-            { transform: `translate(${dx}px, ${dy}px) scale(${sx})`, opacity: 0 }
+            {
+              transform: unscaledHorizontalCrop
+                ? `translate3d(${view.x}px, ${view.y}px, 0) scale(${sx * view.scale})`
+                : getComputedStyle(img).transform
+            },
+            {
+              transform: unscaledHorizontalCrop
+                ? `translate3d(${dx}px, ${dy}px, 0) scale(1)`
+                : `translate3d(${dx}px, ${dy}px, 0) scale(${sx})`
+            }
           ],
-          { duration: LIGHTBOX_ANIM_MS, easing: "ease-in", fill: "forwards" }
+          { duration: LIGHTBOX_ANIM_MS, easing: LIGHTBOX_ANIM_EASING, fill: "forwards" }
         ));
       } else {
-        anims.push(img.animate([{ opacity: 1 }, { opacity: 0 }], { duration: LIGHTBOX_ANIM_MS, easing: "ease-in", fill: "forwards" }));
+        anims.push(img.animate([{ opacity: 1 }, { opacity: 0 }], { duration: LIGHTBOX_ANIM_MS, easing: LIGHTBOX_ANIM_EASING, fill: "forwards" }));
       }
-      Promise.allSettled(anims.map((a) => a.finished)).then(() => dialog.close());
+      Promise.allSettled(anims.map((a) => a.finished)).then(() => {
+        if (trigger) trigger.style.visibility = "";
+        dialog.close();
+      });
     };
 
     stage.addEventListener("pointerdown", (e) => {
       if (closing) return;
       stopInertia();
+      stopWheelAnim();
       clearTimeout(animTimer);
       stage.classList.remove("animating");
       stage.setPointerCapture(e.pointerId);
@@ -764,13 +854,47 @@ class ComicCard extends LitElement {
 
     const toggleZoom = (e) => {
       stopInertia();
+      stopWheelAnim();
       if (view.scale > 1) {
         view.scale = 1;
         view.x = 0;
         view.y = 0;
         apply(true);
       } else {
-        zoomAt(toStage(e.clientX, e.clientY), LIGHTBOX_DOUBLE_TAP_SCALE, true);
+        const targetScale = LIGHTBOX_DOUBLE_TAP_SCALE;
+        const imgRect = img.getBoundingClientRect();
+        const stageP = toStage(e.clientX, e.clientY);
+        const onImg = e.clientX >= imgRect.left && e.clientX <= imgRect.right &&
+                      e.clientY >= imgRect.top && e.clientY <= imgRect.bottom;
+
+        const { maxX, maxY, scaledW } = panBounds(targetScale);
+        const f = targetScale / view.scale;
+        let newX = 0;
+        let newY = stageP.y - (stageP.y - view.y) * f;
+        newY = Math.min(maxY, Math.max(-maxY, newY));
+
+        if (onImg && scaledW > stage.clientWidth) {
+          const u = Math.max(-1, Math.min(1, ((e.clientX - imgRect.left) / imgRect.width) * 2 - 1));
+          const sign = Math.sign(u);
+          const absU = Math.abs(u);
+          const edgeWeight = Math.max(0, Math.min(1, (absU - 0.15) / 0.30));
+          const curvedEdgeWeight = edgeWeight * edgeWeight * (3 - 2 * edgeWeight);
+
+          if (curvedEdgeWeight > 0) {
+            const edgeTargetX = sign < 0 ? maxX : -maxX;
+            newX = edgeTargetX * curvedEdgeWeight;
+          } else {
+            newX = 0;
+          }
+        } else {
+          newX = 0;
+        }
+
+        view.scale = targetScale;
+        view.x = Math.min(maxX, Math.max(-maxX, newX));
+        view.y = newY;
+        clampPan();
+        apply(true);
       }
     };
 
@@ -838,19 +962,23 @@ class ComicCard extends LitElement {
         }
         return;
       }
-      if (e.pointerType === "mouse" && g.onImg) {
-        toggleZoom(e);
+      if (e.pointerType === "mouse") {
+        if (g.onImg) {
+          toggleZoom(e);
+        } else {
+          close();
+        }
         return;
       }
       const now = Date.now();
-      if (lastTap && now - lastTap.time < 300 && Math.hypot(e.clientX - lastTap.x, e.clientY - lastTap.y) < 30) {
+      if (lastTap && now - lastTap.time < 200 && Math.hypot(e.clientX - lastTap.x, e.clientY - lastTap.y) < 40) {
         lastTap = null;
         clearTimeout(closeTimer);
         toggleZoom(e);
         return;
       }
       lastTap = { time: now, x: e.clientX, y: e.clientY };
-      if (!g.onImg) closeTimer = setTimeout(close, 300);
+      if (!g.onImg) closeTimer = setTimeout(close, 200);
     };
     stage.addEventListener("pointerup", onPointerEnd);
     stage.addEventListener("pointercancel", onPointerEnd);
@@ -859,8 +987,115 @@ class ComicCard extends LitElement {
       e.preventDefault();
       if (closing) return;
       stopInertia();
+      clearTimeout(animTimer);
+      stage.classList.remove("animating");
+
       const dy = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY;
-      zoomAt(toStage(e.clientX, e.clientY), Math.exp(-dy * 0.0015));
+      const factor = Math.exp(-dy * 0.0018);
+      const imgRect = img.getBoundingClientRect();
+      const onImg = e.clientX >= imgRect.left && e.clientX <= imgRect.right &&
+                    e.clientY >= imgRect.top && e.clientY <= imgRect.bottom;
+      let p;
+      if (onImg) {
+        // Calculate relative position within comic image: u in [-1, 1] from left to right
+        const u = Math.max(-1, Math.min(1, ((e.clientX - imgRect.left) / imgRect.width) * 2 - 1));
+        // Compact center zone (|u| < 0.15) for centering;
+        // Wider left/right targets (|u| >= 0.45 fully anchored to screen edge)
+        const sign = Math.sign(u);
+        const absU = Math.abs(u);
+        const edgeWeight = Math.max(0, Math.min(1, (absU - 0.15) / 0.30));
+        const curvedEdgeWeight = edgeWeight * edgeWeight * (3 - 2 * edgeWeight); // smoothstep
+
+        const stageP = toStage(e.clientX, e.clientY);
+        p = { u, sign, curvedEdgeWeight, px: stageP.x, py: stageP.y, onImg: true };
+      } else {
+        p = { u: 0, sign: 0, curvedEdgeWeight: 0, px: 0, py: 0, onImg: false };
+      }
+
+      const now = performance.now();
+      if (!targetView || now - lastWheelTime > 250) {
+        targetView = { scale: view.scale, x: view.x, y: view.y };
+      }
+      lastWheelTime = now;
+
+      const nextScale = Math.min(LIGHTBOX_MAX_SCALE, Math.max(1, targetView.scale * factor));
+      const f = nextScale / targetView.scale;
+      targetView.scale = nextScale;
+
+      if (targetView.scale <= 1) {
+        targetView.x = 0;
+        targetView.y = 0;
+      } else {
+        const { maxX, maxY, scaledW, scaledH } = panBounds(targetView.scale);
+        // Vertical zoom centers on the cursor
+        targetView.y = p.py - (p.py - targetView.y) * f;
+        targetView.y = Math.min(maxY, Math.max(-maxY, targetView.y));
+
+        // When the comic is zoomed enough to fill both width and height of the screen (or beyond),
+        // transition to strict cursor-point targeting so users can hone in on any fine detail.
+        const fillsBoth = scaledW >= stage.clientWidth && scaledH >= stage.clientHeight;
+        const fillBothRatio = Math.max(scaledW / Math.max(1, stage.clientWidth), scaledH / Math.max(1, stage.clientHeight));
+        // Deep zoom threshold: once scaled size covers the screen (fillsBoth), smoothly blend to 100% cursor hone-in
+        const detailWeight = p.onImg && fillsBoth ? Math.min(1, Math.max(0, (fillBothRatio - 1.0) / 0.35)) : 0;
+
+        if (detailWeight > 0) {
+          // Precise cursor zoom on X
+          const cursorTargetX = p.px - (p.px - targetView.x) * f;
+          let readingX;
+          if (scaledW > stage.clientWidth && p.curvedEdgeWeight > 0) {
+            const edgeTargetX = p.sign < 0 ? maxX : -maxX;
+            readingX = targetView.x * (1 - p.curvedEdgeWeight) + edgeTargetX * p.curvedEdgeWeight;
+          } else {
+            readingX = 0;
+          }
+          targetView.x = readingX * (1 - detailWeight) + cursorTargetX * detailWeight;
+        } else if (scaledW > stage.clientWidth && p.curvedEdgeWeight > 0) {
+          // If cursor is on the left side (p.sign < 0), anchor the left edge to the screen border (+maxX).
+          // If on the right side (p.sign > 0), anchor the right edge to the screen border (-maxX).
+          const edgeTargetX = p.sign < 0 ? maxX : -maxX;
+          // When zooming out or centering, blend towards standard center
+          targetView.x = targetView.x * (1 - p.curvedEdgeWeight) + edgeTargetX * p.curvedEdgeWeight;
+        } else {
+          // If image fits within screen width or mouse is in the middle, keep it centered horizontally
+          targetView.x = 0;
+        }
+        targetView.x = Math.min(maxX, Math.max(-maxX, targetView.x));
+      }
+
+      if (!wheelRaf) {
+        let prevT = performance.now();
+        const step = (t) => {
+          wheelRaf = 0;
+          if (closing || !targetView) return;
+          const dt = Math.min(48, Math.max(0, t - prevT));
+          prevT = t;
+
+          if (dt > 0) {
+            // Constant-speed linear pursuit over 55ms
+            const stepFraction = Math.min(1, dt / 55);
+            view.scale += (targetView.scale - view.scale) * stepFraction;
+            view.x += (targetView.x - view.x) * stepFraction;
+            view.y += (targetView.y - view.y) * stepFraction;
+
+            clampPan();
+            apply(false);
+          }
+
+          const scaleDiff = Math.abs(targetView.scale - view.scale);
+          const panDiff = Math.hypot(targetView.x - view.x, targetView.y - view.y);
+          if (scaleDiff > 0.001 || panDiff > 0.2) {
+            wheelRaf = requestAnimationFrame(step);
+          } else {
+            view.scale = targetView.scale;
+            view.x = targetView.x;
+            view.y = targetView.y;
+            clampPan();
+            apply(false);
+            targetView = null;
+          }
+        };
+        wheelRaf = requestAnimationFrame(step);
+      }
     }, { passive: false });
 
     if (downloadBtn) {
@@ -916,6 +1151,7 @@ class ComicCard extends LitElement {
       this._lastLightboxResizeAt = performance.now();
       if (closing) return;
       stopInertia();
+      stopWheelAnim();
       clampPan();
       apply(false);
       requestAnimationFrame(() => {
@@ -929,8 +1165,10 @@ class ComicCard extends LitElement {
       close();
     });
     dialog.addEventListener("close", () => {
+      if (trigger) trigger.style.visibility = "";
       clearTimeout(this._disconnectTimer);
       stopInertia();
+      stopWheelAnim();
       window.removeEventListener("popstate", onPop);
       window.removeEventListener("location-changed", onNavigate);
       window.removeEventListener("hashchange", onNavigate);
@@ -943,6 +1181,10 @@ class ComicCard extends LitElement {
 
     document.body.appendChild(dialog);
     dialog.showModal();
+    // Force layout flush so dimensions are available immediately in all browsers
+    void dialog.offsetWidth;
+    void img.offsetWidth;
+
     history.pushState({ comicLightbox: true }, "");
     window.addEventListener("popstate", onPop);
     window.addEventListener("location-changed", onNavigate);
@@ -950,24 +1192,79 @@ class ComicCard extends LitElement {
     window.addEventListener("resize", onResize);
     this._closeLightbox = close;
 
-    const thumb = trigger?.isConnected ? trigger.getBoundingClientRect() : null;
-    const target = img.getBoundingClientRect();
-    if (thumb && thumb.width > 0 && target.width > 0) {
-      const dx = thumb.left + thumb.width / 2 - (target.left + target.width / 2);
-      const dy = thumb.top + thumb.height / 2 - (target.top + target.height / 2);
-      const sx = thumb.width / target.width;
-      img.animate(
-        [
-          { transform: `translate(${dx}px, ${dy}px) scale(${sx})`, opacity: 0.6 },
-          { transform: "translate(0px, 0px) scale(1)", opacity: 1 }
-        ],
-        { duration: LIGHTBOX_ANIM_MS, easing: "ease-out" }
-      );
+    const runOpenAnim = () => {
+      const thumb = trigger?.isConnected ? trigger.getBoundingClientRect() : null;
+      const target = img.getBoundingClientRect();
+      if (thumb && thumb.width > 0 && target.width > 0) {
+        if (trigger) trigger.style.visibility = "hidden";
+        const dx = thumb.left + thumb.width / 2 - (target.left + target.width / 2);
+        const dy = thumb.top + thumb.height / 2 - (target.top + target.height / 2);
+        const clip = getVisibleImageBounds(trigger, thumb);
+        const clipPath = getViewportClipPath(clip.bounds, stage.getBoundingClientRect());
+        const unscaledHorizontalCrop = this.config.scaling?.mode === "noscale" &&
+          clip.clippedX && thumb.width > target.width;
+        const sx = unscaledHorizontalCrop ? target.width / thumb.width : thumb.width / target.width;
+        if (unscaledHorizontalCrop) {
+          img.style.maxWidth = "none";
+          img.style.maxHeight = "none";
+          img.style.width = `${thumb.width}px`;
+          img.style.height = `${thumb.height}px`;
+        }
+        imageViewport.animate(
+          [{ clipPath }, { clipPath: "inset(0px)" }],
+          { duration: LIGHTBOX_ANIM_MS, easing: LIGHTBOX_ANIM_EASING }
+        );
+        const anim = img.animate(
+          [
+            {
+              transform: unscaledHorizontalCrop
+                ? `translate3d(${dx}px, ${dy}px, 0) scale(1)`
+                : `translate3d(${dx}px, ${dy}px, 0) scale(${sx})`
+            },
+            {
+              transform: unscaledHorizontalCrop
+                ? `translate3d(0px, 0px, 0) scale(${sx})`
+                : "translate3d(0px, 0px, 0) scale(1)"
+            }
+          ],
+          { duration: LIGHTBOX_ANIM_MS, easing: LIGHTBOX_ANIM_EASING }
+        );
+        if (unscaledHorizontalCrop) {
+          anim.onfinish = () => {
+            img.style.maxWidth = "";
+            img.style.maxHeight = "";
+            img.style.width = "";
+            img.style.height = "";
+            img.style.transform = "translate3d(0px, 0px, 0) scale(1)";
+            img.style.clipPath = "";
+            void img.offsetWidth;
+            anim.cancel();
+          };
+          anim.effect.updateTiming({ fill: "forwards" });
+        }
+      } else {
+        img.animate([{ opacity: 0 }, { opacity: 1 }], { duration: LIGHTBOX_ANIM_MS, easing: LIGHTBOX_ANIM_EASING });
+      }
+    };
+
+    if (img.complete && img.naturalWidth > 0) {
+      runOpenAnim();
     } else {
-      img.animate([{ opacity: 0 }, { opacity: 1 }], { duration: LIGHTBOX_ANIM_MS, easing: "ease-out" });
+      img.style.opacity = "0";
+      img.addEventListener("load", () => {
+        img.style.opacity = "";
+        runOpenAnim();
+      }, { once: true });
     }
 
-    actions.animate([{ opacity: 0 }, { opacity: 1 }], { duration: LIGHTBOX_ANIM_MS, easing: "ease-out" });
+    dialog.animate(
+      [
+        { background: "rgba(0, 0, 0, 0)" },
+        { background: "rgba(0, 0, 0, 0.9)" }
+      ],
+      { duration: LIGHTBOX_ANIM_MS, easing: LIGHTBOX_ANIM_EASING }
+    );
+    actions.animate([{ opacity: 0 }, { opacity: 1 }], { duration: LIGHTBOX_ANIM_MS, easing: LIGHTBOX_ANIM_EASING });
   }
 
   getCardSize() { return 1; }
